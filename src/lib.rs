@@ -349,6 +349,61 @@ impl Device {
         Ok(u32::from_be_bytes(response))
     }
 
+    /// CRC-32 of `size` bytes of memory from `address`, calculated by the
+    /// bootloader (`COMMAND_CRC32`). The value is standard CRC-32 (the same as
+    /// zlib's `crc32`), so it can be compared with the CRC of the binary file.
+    ///
+    /// `read_repeat` is the number of times each location is read (0 = once).
+    pub fn crc32(
+        &mut self,
+        address: u32,
+        size: u32,
+        read_repeat: u32,
+    ) -> io::Result<u32> {
+        const CMD_CRC32_LEN: usize = 12;
+        const CRC32_RESPONSE_LEN: usize = 4;
+        // The bootloader reads the whole range before it answers.
+        const CRC32_TIMEOUT: Duration = Duration::from_secs(5);
+
+        let mut data = [0u8; CMD_CRC32_LEN];
+        data[..4].copy_from_slice(&address.to_be_bytes());
+        data[4..8].copy_from_slice(&size.to_be_bytes());
+        data[8..].copy_from_slice(&read_repeat.to_be_bytes());
+
+        self.write_cmd(constants::CMD_CRC32, &data)?;
+        if !self.read_ack()? {
+            return Err(io::Error::new(
+                io::ErrorKind::Other,
+                "bootloader didn't acknowledge the command",
+            ));
+        }
+
+        let timeout = self.port.timeout();
+        self.port.set_timeout(CRC32_TIMEOUT)?;
+        let mut response = [0u8; CRC32_RESPONSE_LEN];
+        let read = self.read_response(&mut response);
+        self.port.set_timeout(timeout)?;
+        read?;
+        self.write_ack(true)?;
+
+        Ok(u32::from_be_bytes(response))
+    }
+
+    /// Reset the chip (`COMMAND_RESET`). The bootloader acknowledges the
+    /// command, then resets, and the chip boots the firmware in flash (or the
+    /// bootloader again, if the CCFG tells it to).
+    pub fn reset(&mut self) -> io::Result<()> {
+        self.write_cmd(constants::CMD_RESET, &[])?;
+        if !self.read_ack()? {
+            return Err(io::Error::new(
+                io::ErrorKind::Other,
+                "bootloader didn't acknowledge the command",
+            ));
+        }
+
+        Ok(())
+    }
+
     /// Erase. Only supported on [`Family::CC2538`].
     ///
     /// - See [`Family::supports_erase`].
